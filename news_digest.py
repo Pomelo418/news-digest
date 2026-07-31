@@ -1,0 +1,190 @@
+"""
+news_digest.py — Fetch top 5 stories from three RSS feeds and send a digest email.
+
+Usage:
+    python news_digest.py
+
+Configure SMTP credentials and feed URLs in the constants below.
+"""
+
+import smtplib
+import feedparser
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from datetime import datetime
+
+# ---------------------------------------------------------------------------
+# Configuration — edit these before running
+# ---------------------------------------------------------------------------
+
+FEEDS = [
+    {"name": "BBC News",        "url": "http://feeds.bbci.co.uk/news/rss.xml"},
+    {"name": "Reuters",         "url": "https://feeds.reuters.com/reuters/topNews"},
+    {"name": "Hacker News",     "url": "https://hnrss.org/frontpage"},
+]
+
+TOP_N = 5  # stories per feed
+
+SMTP_HOST     = "smtp.gmail.com"
+SMTP_PORT     = 587
+SMTP_USER     = "USER EMAIL"   # sender address
+SMTP_PASSWORD = "USER EMAIL PASSWORD"       # Gmail app password (not account password)
+
+EMAIL_FROM    = SMTP_USER
+EMAIL_TO      = "THE EMAIL TO SEND THE DIGEST TO"
+
+
+# ---------------------------------------------------------------------------
+# Core logic
+# ---------------------------------------------------------------------------
+
+def fetch_top_stories(feed_url: str, n: int) -> list[dict]:
+    """Return the top n stories from a feed URL as a list of dicts."""
+    parsed = feedparser.parse(feed_url)
+    stories = []
+    for entry in parsed.entries[:n]:
+        stories.append({
+            "title":   entry.get("title", "No title"),
+            "link":    entry.get("link",  "#"),
+            "summary": _clean_summary(entry.get("summary", entry.get("description", ""))),
+            "published": entry.get("published", ""),
+        })
+    return stories
+
+
+def _clean_summary(text: str) -> str:
+    """Strip HTML tags and trim whitespace from a summary string."""
+    import re
+    text = re.sub(r"<[^>]+>", "", text)   # remove HTML tags
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:200] + ("…" if len(text) > 200 else "")
+
+
+def build_plain_text(sections: list[dict]) -> str:
+    lines = [
+        f"Daily News Digest — {datetime.now().strftime('%A, %B %d %Y')}",
+        "=" * 60,
+        "",
+    ]
+    for section in sections:
+        lines.append(f"[ {section['source']} ]")
+        lines.append("-" * 40)
+        for i, story in enumerate(section["stories"], 1):
+            lines.append(f"{i}. {story['title']}")
+            if story["published"]:
+                lines.append(f"   Published: {story['published']}")
+            if story["summary"]:
+                lines.append(f"   {story['summary']}")
+            lines.append(f"   {story['link']}")
+            lines.append("")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_html(sections: list[dict]) -> str:
+    date_str = datetime.now().strftime("%A, %B %d %Y")
+    stories_html = ""
+
+    for section in sections:
+        stories_html += f"""
+        <h2 style="color:#1a1a2e;border-bottom:2px solid #e94560;padding-bottom:4px;">
+            {section['source']}
+        </h2>
+        <ol style="padding-left:20px;">
+        """
+        for story in section["stories"]:
+            stories_html += f"""
+            <li style="margin-bottom:18px;">
+                <a href="{story['link']}" style="font-size:16px;font-weight:600;color:#0f3460;text-decoration:none;">
+                    {story['title']}
+                </a>
+                {"<br><span style='font-size:11px;color:#888;'>" + story['published'] + "</span>" if story['published'] else ""}
+                {"<p style='margin:4px 0 0;font-size:13px;color:#444;'>" + story['summary'] + "</p>" if story['summary'] else ""}
+            </li>
+            """
+        stories_html += "</ol>"
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:0;background:#f4f4f4;font-family:Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0">
+    <tr>
+      <td align="center" style="padding:30px 10px;">
+        <table width="620" cellpadding="0" cellspacing="0"
+               style="background:#ffffff;border-radius:8px;overflow:hidden;
+                      box-shadow:0 2px 8px rgba(0,0,0,.12);">
+          <!-- Header -->
+          <tr>
+            <td style="background:#1a1a2e;padding:24px 32px;">
+              <h1 style="margin:0;color:#e94560;font-size:22px;">Daily News Digest</h1>
+              <p style="margin:4px 0 0;color:#aaa;font-size:13px;">{date_str}</p>
+            </td>
+          </tr>
+          <!-- Body -->
+          <tr>
+            <td style="padding:24px 32px;">
+              {stories_html}
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td style="background:#f0f0f0;padding:14px 32px;
+                       font-size:11px;color:#999;text-align:center;">
+              Generated by news_digest.py &mdash; {datetime.now().strftime('%Y-%m-%d %H:%M')}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
+def send_email(subject: str, plain: str, html: str) -> None:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"]    = EMAIL_FROM
+    msg["To"]      = EMAIL_TO
+
+    msg.attach(MIMEText(plain, "plain"))
+    msg.attach(MIMEText(html,  "html"))
+
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
+        server.ehlo()
+        server.starttls()
+        server.login(SMTP_USER, SMTP_PASSWORD)
+        server.sendmail(EMAIL_FROM, EMAIL_TO, msg.as_string())
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    print(f"Fetching news from {len(FEEDS)} feeds…")
+    sections = []
+    for feed in FEEDS:
+        print(f"  • {feed['name']}")
+        stories = fetch_top_stories(feed["url"], TOP_N)
+        sections.append({"source": feed["name"], "stories": stories})
+
+    subject = f"News Digest — {datetime.now().strftime('%b %d, %Y')}"
+    plain   = build_plain_text(sections)
+    html    = build_html(sections)
+
+    print("\n--- Plain-text preview (first 40 lines) ---")
+    print("\n".join(plain.splitlines()[:40]))
+    print("---\n")
+
+    send = input("Send email? [y/N] ").strip().lower()
+    if send == "y":
+        send_email(subject, plain, html)
+        print(f"Email sent to {EMAIL_TO}.")
+    else:
+        print("Email not sent. Plain text printed above.")
+
+
+if __name__ == "__main__":
+    main()
